@@ -512,9 +512,10 @@ def rb(path, **q):
             req = urllib.request.Request(f"https://{h}{path}?{urllib.parse.urlencode(q)}", headers={"User-Agent": UA})
             with urllib.request.urlopen(req, timeout=30) as r:
                 return json.loads(r.read().decode("utf-8", "replace"))
-        except (OSError, ValueError) as e:
+        except Exception as e:  # includes a download cut off half way (IncompleteRead), which isn't an OSError
             last = e
-    raise OSError(f"can't reach the station directory ({last})")
+    why = str(getattr(last, "reason", "") or last or "")
+    raise OSError(f"can't reach radio-browser.info ({why[:70]})")  # kept short: it shows on the radio face
 
 
 def num(x):
@@ -560,8 +561,21 @@ def build_world():
                 if t and t["cc"] in names:
                     by.setdefault(t["cc"], []).append(t)
 
-        add(rb("/json/stations/search", hidebroken="true", order="clickcount", reverse="true", limit="15000"))
-        save_world(names, by, True)  # good enough to start listening; the gaps fill in below
+        # the most-played stations in pieces of 1,500: one huge download breaks on slow or patchy Wi-Fi, and the
+        # first piece alone is enough to start listening
+        got = 0
+        for off in range(0, 15000, 1500):
+            try:
+                rows = rb("/json/stations/search", hidebroken="true", order="clickcount", reverse="true", limit="1500", offset=str(off))
+            except OSError:
+                if not got:
+                    raise
+                break
+            add(rows)
+            got += len(rows)
+            save_world(names, by, True)  # good enough to start listening; the gaps fill in below
+            if len(rows) < 1500:
+                break
         for cc, n in sorted(counts.items(), key=lambda x: -x[1]):
             if n and len(by.get(cc, [])) < 8:
                 try:
@@ -569,8 +583,9 @@ def build_world():
                 except OSError:
                     pass
         save_world(names, by, False)
-    except (OSError, ValueError) as e:
-        RBUILD["error"] = str(e)[:160]
+    except Exception as e:  # any failure shows on the radio face instead of quietly starting over forever
+        RBUILD["error"] = str(e)[:160] or type(e).__name__
+        RBUILD["failed"] = time.time()
     finally:
         RBUILD["busy"] = False
 
@@ -609,9 +624,11 @@ def world_json():
                 fresh = b'"partial": true' not in f.read(200)
         except OSError:
             fresh = False
-    if not fresh and not RBUILD["busy"]:
+    # after a failed try, wait 20 seconds before the next one so the page gets to show why (it used to restart at once,
+    # wiping the error, so the radio sat on "downloading the world" forever)
+    if not fresh and not RBUILD["busy"] and time.time() - RBUILD.get("failed", 0) > 20:
+        RBUILD["busy"] = True  # before the thread starts: a quick failure used to finish first and leave this stuck on
         threading.Thread(target=build_world, daemon=True).start()
-        RBUILD["busy"] = True
     if os.path.isfile(WORLD):
         with open(WORLD, "rb") as f:
             return f.read()
