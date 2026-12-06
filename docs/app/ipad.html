@@ -447,12 +447,14 @@ const WB={busy:false,error:'',w:null};
 async function buildWorld(){if(WB.busy)return;WB.busy=true;WB.error='';
  try{const names={},counts={},by={};for(const c of await rb('/json/countries',{})){const cc=(c.iso_3166_1||'').toUpperCase();if(cc.length===2&&cnice(c.name)){names[cc]=cnice(c.name,cc);counts[cc]=(counts[cc]||0)+(parseInt(c.stationcount)||0)}}
   const add=rows=>rows.forEach(s=>{const t=trim(s);if(t&&names[t.cc])(by[t.cc]=by[t.cc]||[]).push(t)});
-  add(await rb('/json/stations/search',{hidebroken:'true',order:'clickcount',reverse:'true',limit:saverOn()?'5000':'15000'}));
-  saveWorld(names,by,true);
+  // in pieces of 1,500: one huge download breaks on patchy mobile data, and the first piece is enough to start listening
+  const top=saverOn()?5000:15000;let got=0;
+  for(let off=0;off<top;off+=1500){let rows;try{rows=await rb('/json/stations/search',{hidebroken:'true',order:'clickcount',reverse:'true',limit:'1500',offset:String(off)})}catch(e){if(!got)throw e;break}
+   add(rows);got+=rows.length;saveWorld(names,by,true);if(rows.length<1500)break}
   if(!saverOn())for(const [cc,n] of Object.entries(counts).sort((a,b)=>b[1]-a[1])){if(n&&(by[cc]||[]).length<8){try{add(await rb('/json/stations/search',{countrycode:cc,hidebroken:'true',order:'clickcount',reverse:'true',limit:'80'}))}catch(e){}}}
-  saveWorld(names,by,false)}catch(e){WB.error=String(e.message||e).slice(0,160)}finally{WB.busy=false}}
+  saveWorld(names,by,false)}catch(e){WB.error=String(e.message||e).slice(0,160)||'no answer';WB.failed=Date.now()}finally{WB.busy=false}}
 window.luRebuildWorld=()=>{LS.set('lu_world',null);WB.w=null;buildWorld()};
-function worldJSON(){const w=WB.w||(WB.w=LS.get('lu_world',null));if(w&&w.countries)w.countries.forEach(c=>{if(CCN[c.cc])c.n=CCN[c.cc]});const fresh=w&&Date.now()-w.at<7*864e5&&!w.partial;if(!fresh&&!WB.busy)buildWorld();
+function worldJSON(){const w=WB.w||(WB.w=LS.get('lu_world',null));if(w&&w.countries)w.countries.forEach(c=>{if(CCN[c.cc])c.n=CCN[c.cc]});const fresh=w&&Date.now()-w.at<7*864e5&&!w.partial;if(!fresh&&!WB.busy&&Date.now()-(WB.failed||0)>20000)buildWorld();  // after a failed try wait 20 s, so the error gets shown instead of wiped
  return w&&w.countries?w:{building:true,error:WB.busy?'':WB.error}}
 async function search(q){const rows=[],seen=new Set();for(const key of ['name','state','tag']){try{for(const s of await rb('/json/stations/search',{[key]:q,hidebroken:'true',order:'clickcount',reverse:'true',limit:'25'})){const t=trim(s);if(t&&!seen.has(t.u)){seen.add(t.u);rows.push(t)}}}catch(e){}}return rows.slice(0,40)}
 
